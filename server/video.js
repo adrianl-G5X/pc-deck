@@ -63,6 +63,7 @@ async function stream(file, start, req, res) {
     '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1'];
   const ff = spawn(ffmpegPath(), args, { windowsHide: true });
   let err = '';
+  ff.on('error', () => res.destroy());
   ff.stderr.on('data', (d) => { err += d; });
   res.writeHead(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
   ff.stdout.pipe(res);

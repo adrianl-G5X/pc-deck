@@ -3,6 +3,7 @@
 const $ = (id) => document.getElementById(id);
 const TOKEN_KEY = 'pcdeck-token';
 let authRetries = 0;
+let wallKey = ''; // droit de voir le fond d'écran du PC, reçu à la connexion
 // Demande au navigateur de ne pas effacer le « laissez-passer » de cet appareil (évite de retaper le code)
 try { navigator.storage?.persist?.(); } catch {}
 
@@ -465,7 +466,7 @@ function toast(text, isError) {
 // - copie de l'interface plus ancienne que le PC (appli Android hors ligne) : on recharge ;
 // - appli Android (la « coquille ») plus ancienne que celle fournie par le PC : on propose
 //   de l'installer, et on bloque si elle est trop ancienne pour fonctionner.
-const CLIENT_PROTOCOL = 20; // le PC annonce un protocole plus grand : la page se recharge une fois pour prendre la nouvelle interface
+const CLIENT_PROTOCOL = 21; // le PC annonce un protocole plus grand : la page se recharge une fois pour prendre la nouvelle interface
 function checkVersions(msg) {
   if (msg.protocol > CLIENT_PROTOCOL) {
     try {
@@ -654,7 +655,15 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('padBox'
   });
 }
 // ---------- Envoyer une photo ou un fichier au PC ----------
-// Rangés sur le PC dans le dossier choisi dans les Paramètres (par défaut Téléchargements\PC Deck). Envoi direct (HTTP), avec le laissez-passer de l'appareil.
+// Rangés sur le PC dans le dossier choisi dans les Paramètres (par défaut Téléchargements\PC Deck). Envoi direct (HTTP), avec un lien valable une seule fois.
+let ticketDone = null; // envoi qui attend son lien
+function uploadTicket() {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { ticketDone = null; reject(new Error('le PC ne répond pas')); }, 8000);
+    ticketDone = (k) => { clearTimeout(timer); ticketDone = null; resolve(k); };
+    send({ type: 'upload-ticket' });
+  });
+}
 $('sendBtn').addEventListener('click', () => $('sendFile').click());
 $('sendFile').addEventListener('change', async () => {
   const files = [...$('sendFile').files];
@@ -662,10 +671,10 @@ $('sendFile').addEventListener('change', async () => {
   for (const [i, f] of files.entries()) {
     const label = files.length > 1 ? `${i + 1}/${files.length} ` : '';
     try {
+      const k = await uploadTicket();
       const dir = await new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
-        xhr.open('POST', `${location.protocol === 'https:' ? 'https' : 'http'}://${link.host}/api/upload?name=${encodeURIComponent(f.name)}`);
-        xhr.setRequestHeader('X-PCDeck-Token', loadToken() || '');
+        xhr.open('POST', `${location.protocol === 'https:' ? 'https' : 'http'}://${link.host}/api/upload?k=${k}&name=${encodeURIComponent(f.name)}`);
         xhr.upload.onprogress = (e) => e.lengthComputable && toast(`Envoi ${label}: ${Math.round((e.loaded / e.total) * 100)} %`);
         xhr.onload = () => (xhr.status === 200 ? resolve(JSON.parse(xhr.responseText).dir) : reject(new Error(JSON.parse(xhr.responseText || '{}').error || `refusé par le PC (${xhr.status})`)));
         xhr.onerror = () => reject(new Error('connexion au PC perdue'));
@@ -1280,10 +1289,38 @@ function openSocket(host, timeoutMs) {
   });
 }
 
+// Ce PC est-il bien celui auquel l'appareil est connecté ? (il doit prouver qu'il connaît notre secret)
+async function isMyPc(host, token) {
+  const sock = await openSocket(host, 2000);
+  if (!sock) return false;
+  return new Promise((resolve) => {
+    const { mine, message } = Secure.start(token);
+    const end = (ok) => { clearTimeout(timer); sock.onmessage = sock.onclose = null; sock.close(); resolve(ok); };
+    const timer = setTimeout(() => end(false), 3000);
+    sock.onclose = () => end(false);
+    sock.onmessage = (e) => {
+      let msg = null;
+      try { msg = JSON.parse(e.data); } catch {}
+      end(msg?.type === 'auth-challenge' && !!Secure.answer(token, mine, msg));
+    };
+    sock.send(JSON.stringify(message));
+  });
+}
+
+// Se présente au PC sans lui envoyer le jeton (voir secure.js)
+let authNonce = null;
+const wrongHosts = new Map(); // adresse où un autre PC a répondu -> ne plus l'essayer avant cette heure
+function startAuth(token) {
+  const { mine, message } = Secure.start(token);
+  authNonce = mine;
+  send(message);
+}
+
 async function connect() {
   retryTimer = null; // essai en cours
   setStatus('Connexion…');
   for (const ep of endpoints()) {
+    if (wrongHosts.get(ep.host) > Date.now()) continue;
     const sock = await openSocket(ep.host, ep.kind === 'usb' ? 2000 : 3000);
     if (sock) {
       attach(sock, ep);
@@ -1296,11 +1333,13 @@ async function connect() {
   if (failedRounds >= 2) showOffline(true);
   setStatus(slow ? 'PC injoignable — nouvel essai dans 1 min' : 'PC injoignable — nouvel essai…', 'offline');
   // Appli Android : le PC a peut-être changé d'adresse (nouvelle box...). On le recherche
-  // sur le Wi-Fi une fois sur trois ; s'il n'y en a qu'un, on retient sa nouvelle adresse.
+  // sur le Wi-Fi une fois sur trois, et on ne retient que celui qui prouve qu'il est bien le nôtre.
   if (NATIVE?.discover && failedRounds % 3 === 0) {
     try {
       const found = JSON.parse(NATIVE.discover());
-      if (found.length === 1) NATIVE.rememberHost(found[0].host);
+      const token = loadToken();
+      if (!token) { if (found.length === 1) NATIVE.rememberHost(found[0].host); }
+      else for (const pc of found.slice(0, 5)) if (await isMyPc(pc.host, token)) { NATIVE.rememberHost(pc.host); break; }
     } catch {}
   }
   clearTimeout(retryTimer);
@@ -1344,7 +1383,7 @@ function attach(sock, ep) {
     setTimeout(connect, 500);
   };
   const token = loadToken();
-  if (token) send({ type: 'auth', token });
+  if (token) startAuth(token);
   else showPairing();
   if (ep.kind === 'usb') startWifiProbe();
   else stopWifiProbe();
@@ -1398,11 +1437,26 @@ function onMessage(event) {
     case 'pair-error':
       $('pairError').textContent = msg.error;
       break;
+    case 'upload-ticket':
+      ticketDone?.(msg.k);
+      break;
+    case 'auth-challenge': {
+      const token = loadToken();
+      const reply = token && authNonce ? Secure.answer(token, authNonce, msg) : null;
+      authNonce = null;
+      if (reply) send(reply);
+      else { // pas le bon PC : on ne lui dit rien de plus
+        if (link) wrongHosts.set(link.host, Date.now() + 60000);
+        ws?.close();
+        toast("Ce n'est pas ton PC habituel : connexion refusée", true);
+      }
+      break;
+    }
     case 'auth-error':
       // Un 1er refus peut venir d'un PC qui vient de redémarrer : on réessaie une fois avant d'oublier l'appareil
       if (authRetries < 3 && loadToken()) {
         authRetries++;
-        setTimeout(() => { const t = loadToken(); if (t) send({ type: 'auth', token: t }); }, 1500);
+        setTimeout(() => { const t = loadToken(); if (t) startAuth(t); }, 1500);
         break;
       }
       authRetries = 0;
@@ -1410,6 +1464,7 @@ function onMessage(event) {
       showPairing();
       break;
     case 'hello':
+      wallKey = msg.wallKey || '';
       authRetries = 0;
       $('pair').hidden = true;
       // Sur le PC lui-même, "localhost" n'est pas le câble USB mais l'accès direct

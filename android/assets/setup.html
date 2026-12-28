@@ -60,8 +60,10 @@
     setTimeout(function () {
       var list = [];
       try { list = JSON.parse(n ? n.discover() : '[]'); } catch (e) {}
-      // Un seul PC trouvé : on s'y connecte directement
-      if (list.length === 1) { el('title').textContent = 'PC trouvé : ' + list[0].name; el('msg').textContent = 'Connexion…'; connect(list[0].host); return; }
+      // Un seul PC trouvé : on s'y connecte directement, sauf si cette tablette a déjà un PC (un autre a pu répondre à sa place)
+      var known = null;
+      try { known = localStorage.getItem('pcdeck-token'); } catch (e) {}
+      if (list.length === 1 && !known) { el('title').textContent = 'PC trouvé : ' + list[0].name; el('msg').textContent = 'Connexion…'; connect(list[0].host); return; }
       el('pcs').innerHTML = '';
       list.forEach(function (pc) {
         var b = document.createElement('button');
@@ -73,7 +75,7 @@
       });
       if (list.length) {
         el('title').textContent = 'Choisis ton PC';
-        el('msg').textContent = 'Plusieurs PC font tourner PC Deck sur ce Wi-Fi :';
+        el('msg').textContent = list.length > 1 ? 'Plusieurs PC font tourner PC Deck sur ce Wi-Fi :' : 'Vérifie que c\'est bien le tien avant de le toucher :';
       } else {
         el('title').textContent = 'PC introuvable';
         el('msg').innerHTML = 'Vérifie que :<ul><li>le PC est allumé, avec l\'icône PC Deck près de l\'horloge ;</li><li>la tablette est sur le <b>même Wi-Fi</b> que le PC (pas un Wi-Fi « invité ») ;</li><li>ou branche le câble USB.</li></ul>';

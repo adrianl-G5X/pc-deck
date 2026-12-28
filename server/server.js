@@ -77,6 +77,11 @@ function isAllowedOrigin(origin) {
 }
 
 // ---------- Pages et fichiers ----------
+// Seuls les fichiers présents dans client\ au démarrage sont servis : aucun autre chemin n'est jamais ouvert
+const CLIENT_FILES = new Map(fs.readdirSync(CLIENT_DIR, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => {
+  const file = path.join(e.parentPath, e.name);
+  return ['/' + path.relative(CLIENT_DIR, file).split(path.sep).join('/'), file];
+}));
 function serveStatic(req, res) {
   let urlPath;
   try {
@@ -85,9 +90,9 @@ function serveStatic(req, res) {
     res.writeHead(400).end();
     return;
   }
-  const file = path.join(CLIENT_DIR, urlPath === '/' ? 'index.html' : urlPath);
-  if (!file.startsWith(CLIENT_DIR + path.sep)) {
-    res.writeHead(403).end();
+  const file = CLIENT_FILES.get(urlPath === '/' ? '/index.html' : urlPath);
+  if (!file) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Introuvable');
     return;
   }
   sendFile(res, file);
@@ -111,11 +116,13 @@ function sendFile(res, file, headers = {}) {
 
 // Pages réservées à CE PC : connexion locale ET nom "localhost" (bloque le "DNS rebinding",
 // où un site web malveillant se ferait passer pour localhost).
+// Le câble USB (adb) arrive aussi en « localhost » : il a son propre port (usbServer), qui n'ouvre jamais ces pages.
 function isThisPc(req) {
+  if (req.socket.localPort !== PORT) return false;
   const host = String(req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
   const origin = req.headers.origin;
   return isLoopback(req.socket.remoteAddress) && ['localhost', '127.0.0.1', '[::1]'].includes(host) &&
-    (!origin || /^http:\/\/(localhost|127\.0\.0\.1|\[::1\]):\d+$/.test(origin));
+    (!origin || [`http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`, `http://[::1]:${PORT}`].includes(origin));
 }
 
 // L'appli Android fournie avec l'installeur (tablet\), ou celle du dossier de développement
@@ -149,14 +156,37 @@ function serveConnect(req, res, pathname) {
   }));
 }
 
-const server = http.createServer((req, res) => {
+// Une demande mal formée ne doit jamais arrêter PC Deck : elle est refusée, et c'est tout
+function onRequest(req, res) {
+  res.on('error', () => {});
+  try {
+    handleRequest(req, res);
+  } catch (err) {
+    console.error(`Demande refusée : ${err.message}`);
+    if (!res.headersSent) res.writeHead(400);
+    res.end();
+  }
+}
+// Fichier envoyé par morceaux ; s'il devient illisible (verrouillé, supprimé), seule cette réponse s'arrête
+function pipeFile(res, file, options) {
+  return fs.createReadStream(file, options).on('error', () => res.destroy()).pipe(res);
+}
+const server = http.createServer(onRequest);
+const usbServer = http.createServer(onRequest); // câble USB : mêmes pages, sauf celles réservées à ce PC
+
+function handleRequest(req, res) {
   if (!isLocalNetwork(req.socket.remoteAddress)) {
     req.socket.destroy();
     return;
   }
+  // Un autre site ne peut pas afficher PC Deck dans un cadre invisible pour te faire cliquer dessus
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN'); // l'assistant des Paramètres affiche /connect dans un cadre
+  res.setHeader('Content-Security-Policy', "frame-ancestors 'self'; object-src 'none'; base-uri 'none'");
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
   // Infos brutes, pour vérifier depuis le PC seulement
   if (req.url === '/api/stats') {
-    if (!isLoopback(req.socket.remoteAddress)) {
+    if (!isThisPc(req)) {
       res.writeHead(403).end();
       return;
     }
@@ -176,14 +206,14 @@ const server = http.createServer((req, res) => {
   // Télécharger un fichier du PC sur l'appareil (dossiers personnels seulement, pilotage autorisé)
   if (pathname === '/api/file') {
     res.setHeader('Access-Control-Allow-Origin', '*');
-    if (req.method === 'OPTIONS') return res.writeHead(204, { 'Access-Control-Allow-Headers': 'X-PCDeck-Token, Range', 'Access-Control-Allow-Methods': 'GET' }).end();
+    if (req.method === 'OPTIONS') return res.writeHead(204, { 'Access-Control-Allow-Headers': 'Range', 'Access-Control-Allow-Methods': 'GET' }).end();
     const q = new URL(req.url, 'http://x').searchParams;
-    // Laissez-passer de l'appareil (en-tête), ou lien temporaire ?k= pour un seul fichier (visionneuse, lecteur vidéo)
+    // Lien temporaire ?k= pour un seul fichier, demandé par un appareil connecté
     for (const [k, t] of fileTickets) if (t.until < Date.now()) fileTickets.delete(k);
-    const ticket = q.get('k') ? fileTickets.get(q.get('k')) : null;
-    if (!config.remote.control || !(ticket || auth.isValidToken(String(req.headers['x-pcdeck-token'] || '')))) return res.writeHead(403).end();
-    const file = ticket ? ticket.file : tools.safePath(q.get('path'), config.uploadDir);
-    datause.meter(res, ticket ? ticket.device : auth.deviceId(String(req.headers['x-pcdeck-token'])));
+    const ticket = fileTickets.get(q.get('k') || '');
+    if (!config.remote.control || !ticket) return res.writeHead(403).end();
+    const { file } = ticket;
+    datause.meter(res, ticket.device);
     let st;
     try { st = file && fs.statSync(file); } catch {}
     if (!st || st.isDirectory()) return res.writeHead(404).end();
@@ -199,18 +229,21 @@ const server = http.createServer((req, res) => {
       const end = m[1] && m[2] ? Math.min(Number(m[2]), st.size - 1) : st.size - 1;
       if (start >= st.size || start > end) return res.writeHead(416, { 'Content-Range': `bytes */${st.size}` }).end();
       res.writeHead(206, { ...headers, 'Content-Length': end - start + 1, 'Content-Range': `bytes ${start}-${end}/${st.size}` });
-      return fs.createReadStream(file, { start, end }).pipe(res);
+      return pipeFile(res, file, { start, end });
     }
     res.writeHead(200, { ...headers, 'Content-Length': st.size });
     if (q.get('dl')) console.log(`Fichier envoyé à un appareil : ${file}`);
-    return fs.createReadStream(file).pipe(res);
+    return pipeFile(res, file);
   }
-  // Photo ou fichier envoyé par un appareil appairé (son laissez-passer dans l'en-tête)
+  // Photo ou fichier envoyé par un appareil connecté (lien ?k= demandé juste avant, valable une fois)
   if (pathname === '/api/upload') {
     res.setHeader('Access-Control-Allow-Origin', '*'); // l'appli Android vient d'une autre adresse
-    if (req.method === 'OPTIONS') return res.writeHead(204, { 'Access-Control-Allow-Headers': 'X-PCDeck-Token', 'Access-Control-Allow-Methods': 'POST' }).end();
-    if (req.method !== 'POST' || !auth.isValidToken(String(req.headers['x-pcdeck-token'] || ''))) return res.writeHead(403).end();
-    return receiveUpload(req, res, new URL(req.url, 'http://x').searchParams.get('name'));
+    if (req.method === 'OPTIONS') return res.writeHead(204, { 'Access-Control-Allow-Methods': 'POST' }).end();
+    const q = new URL(req.url, 'http://x').searchParams;
+    const ticket = uploadTickets.get(q.get('k') || '');
+    if (req.method !== 'POST' || !ticket || ticket.until < Date.now()) return res.writeHead(403).end();
+    uploadTickets.delete(q.get('k'));
+    return receiveUpload(req, res, q.get('name'), ticket.device);
   }
   if (pathname === '/settings' || /^\/api\/(settings|devices|update)/.test(pathname)) {
     serveSettings(req, res, pathname);
@@ -219,6 +252,7 @@ const server = http.createServer((req, res) => {
   // Fond d'écran choisi sur le PC (image ou vidéo), pour toutes les tablettes et tous les téléphones
   if (pathname === '/wallpaper/info' || pathname === '/wallpaper') {
     res.setHeader('Access-Control-Allow-Origin', '*');
+    if (!isThisPc(req) && new URL(req.url, 'http://x').searchParams.get('k') !== WALL_KEY) return res.writeHead(403).end(); // photo personnelle : appareils connectés seulement
     const m = wallMeta();
     if (pathname === '/wallpaper/info') {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -232,21 +266,29 @@ const server = http.createServer((req, res) => {
       const end = r[1] && r[2] ? Math.min(Number(r[2]), m.size - 1) : m.size - 1;
       if (start >= m.size || start > end) return res.writeHead(416, { 'Content-Range': `bytes */${m.size}` }).end();
       res.writeHead(206, { ...headers, 'Content-Length': end - start + 1, 'Content-Range': `bytes ${start}-${end}/${m.size}` });
-      return fs.createReadStream(WALL + '.bin', { start, end }).pipe(res);
+      return pipeFile(res, WALL + '.bin', { start, end });
     }
     res.writeHead(200, { ...headers, 'Content-Length': m.size });
-    return fs.createReadStream(WALL + '.bin').pipe(res);
+    return pipeFile(res, WALL + '.bin');
   }
   if (['/connect', '/api/pairing', '/download/PC-Deck.apk', '/vendor/qrcode.js'].includes(pathname)) {
     serveConnect(req, res, pathname);
     return;
   }
   serveStatic(req, res);
-});
+}
 
 // ---------- Fond d'écran commun (choisi dans les Paramètres du PC) ----------
 const WALL = path.join(DATA_DIR, 'fond-ecran'); // fond-ecran.bin (le fichier) + fond-ecran.json (son type)
 const MAX_WALL = 300 * 1024 * 1024;
+// Clé du fond d'écran, donnée aux appareils connectés ; gardée d'un démarrage à l'autre (l'appareil ne retélécharge pas le fond)
+const WALL_KEY = (() => {
+  const file = path.join(DATA_DIR, 'fond-ecran.cle');
+  try { const k = fs.readFileSync(file, 'utf8').trim(); if (/^[0-9a-f]{32}$/.test(k)) return k; } catch {}
+  const k = require('crypto').randomBytes(16).toString('hex');
+  try { fs.writeFileSync(file, k); } catch {}
+  return k;
+})();
 function wallMeta() {
   try {
     const m = JSON.parse(fs.readFileSync(WALL + '.json', 'utf8'));
@@ -318,12 +360,12 @@ function readBody(req, limit = 256 * 1024) {
 // sans jamais écraser un fichier du même nom
 // shortcut: dossier Téléchargements supposé dans le profil (C:\Users\<nom>\Downloads), même s'il a été déplacé ailleurs
 const MAX_UPLOAD = 1024 * 1024 * 1024; // 1 Go
-function receiveUpload(req, res, name) {
-  const device = auth.deviceId(String(req.headers['x-pcdeck-token'] || ''));
+function receiveUpload(req, res, name, device) {
   req.on('data', (c) => datause.add(device, 'files', c.length)); // photo envoyée : comptée pour cet appareil
   if (Number(req.headers['content-length']) > MAX_UPLOAD) return json(res, 413, { error: 'Fichier trop gros (1 Go au plus)' });
   const dir = config.uploadDir || path.join(require('os').homedir(), 'Downloads', 'PC Deck');
-  const clean = path.basename(String(name || '')).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/^[ .]+|[ .]+$/g, '').slice(0, 120) || 'fichier';
+  const clean = path.basename(String(name || '')).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/^[ .]+|[ .]+$/g, '').slice(0, 120)
+    .replace(/^(con|prn|aux|nul|com\d|lpt\d)(?=\.|$)/i, '_$1') || 'fichier'; // noms réservés par Windows
   try { fs.mkdirSync(dir, { recursive: true }); } catch { return json(res, 500, { error: `Dossier de réception introuvable sur le PC (${dir}) : choisis-en un autre dans les Paramètres` }); }
   const { name: base, ext } = path.parse(clean);
   let file = path.join(dir, clean);
@@ -504,6 +546,12 @@ async function serveSettings(req, res, pathname) {
       }
     }
 
+    // Import : la configuration est vérifiée sans être enregistrée
+    if (pathname === '/api/settings/check' && req.method === 'POST') {
+      try { parseConfig(JSON.parse(await readBody(req, 8 * 1024 * 1024))); } catch (err) { return json(res, 200, { error: err.message }); }
+      return json(res, 200, { ok: true });
+    }
+
     if (pathname === '/api/settings' && req.method === 'PUT') {
       const raw = JSON.parse(await readBody(req));
       let parsed;
@@ -525,8 +573,8 @@ async function serveSettings(req, res, pathname) {
     if (pathname === '/api/update/check' && req.method === 'POST') return json(res, 200, await updates.check());
     if (pathname === '/api/update/install' && req.method === 'POST') {
       try {
-        await updates.install();
-        return json(res, 200, { ok: true });
+        const r = await updates.install();
+        return json(res, 200, { ok: true, show: r.show ? path.basename(r.file) : null });
       } catch (err) {
         return json(res, 400, { error: err.message });
       }
@@ -536,7 +584,8 @@ async function serveSettings(req, res, pathname) {
     const m = /^\/api\/devices\/([0-9a-f]{12})$/.exec(pathname);
     if (m && req.method === 'DELETE') {
       if (!auth.removeDevice(m[1])) return json(res, 404, { error: 'Appareil introuvable' });
-      for (const ws of wss.clients) if (ws.deviceId === m[1]) ws.close();
+      for (const ws of wss.clients) if (ws.deviceId === m[1]) ws.terminate();
+      for (const list of [fileTickets, uploadTickets]) for (const [k, t] of list) if (t.device === m[1]) list.delete(k);
       return json(res, 200, { ok: true, devices: auth.listDevices() });
     }
     json(res, 404, { error: 'Introuvable' });
@@ -548,12 +597,15 @@ async function serveSettings(req, res, pathname) {
 // ---------- WebSocket ----------
 const wss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 }); // assez pour un texte copié (presse-papiers)
 
-server.on('upgrade', (req, socket, head) => {
-  const url = new URL(req.url, 'http://x');
+const MAX_WAITING = 20; // connexions pas encore identifiées, par adresse
+function onUpgrade(req, socket, head) {
+  socket.on('error', () => {});
+  let url;
+  try { url = new URL(req.url, 'http://x'); } catch { socket.destroy(); return; }
   // Extension de navigateur : seulement depuis ce PC, et seulement une extension
   if (url.pathname === '/ext') {
     const origin = req.headers.origin || '';
-    if (!isLoopback(req.socket.remoteAddress) || !/^(chrome|moz)-extension:\/\//.test(origin)) {
+    if (!isLoopback(req.socket.remoteAddress) || req.socket.localPort !== PORT || !/^(chrome|moz)-extension:\/\//.test(origin)) {
       socket.destroy();
       return;
     }
@@ -568,8 +620,12 @@ server.on('upgrade', (req, socket, head) => {
     socket.destroy();
     return;
   }
+  const waiting = [...wss.clients].filter((w) => !w.authed && w.ip === cleanIp(req.socket.remoteAddress)).length;
+  if (waiting >= MAX_WAITING) { socket.destroy(); return; }
   wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
-});
+}
+server.on('upgrade', onUpgrade);
+usbServer.on('upgrade', onUpgrade);
 
 
 function send(ws, message) {
@@ -675,15 +731,22 @@ function broadcast(message) {
 wss.on('connection', (ws, req) => {
   const ip = cleanIp(req.socket.remoteAddress);
   ws.authed = false;
+  ws.ip = ip;
+  ws.on('error', () => ws.terminate()); // message invalide ou trop gros : seule cette connexion est coupée
   ws.on('close', () => { datause.countSocket(ws, screen.isViewing(ws) ? 'screen' : 'other'); screen.stopViewing(ws); require('./audio').listen(ws, false); });
 
-  ws.on('message', async (data) => {
+  ws.on('message', (data) => {
     let msg;
     try {
       msg = JSON.parse(data);
     } catch {
       return;
     }
+    if (!msg || typeof msg !== 'object' || ws.readyState !== ws.OPEN) return;
+    onMessage(msg).catch((err) => console.error(`Message refusé (${String(msg.type).slice(0, 30)}) : ${err.message}`));
+  });
+
+  async function onMessage(msg) {
 
     if (msg.type === 'pair') {
       try {
@@ -699,6 +762,26 @@ wss.on('connection', (ws, req) => {
       return;
     }
 
+    // Connexion sans envoyer le jeton : chacun prouve à l'autre qu'il le connaît (voir client/secure.js)
+    if (msg.type === 'auth-start') {
+      ws.challenge = auth.challenge(msg.id, msg.nonce);
+      send(ws, ws.challenge ? { type: 'auth-challenge', nonce: ws.challenge.nonce, proof: ws.challenge.proof } : { type: 'auth-error' });
+      return;
+    }
+    if (msg.type === 'auth-proof') {
+      const ch = ws.challenge;
+      ws.challenge = null; // une seule réponse par défi
+      if (auth.checkProof(ch, msg.proof)) {
+        ws.authed = true;
+        ws.deviceId = ch.id;
+        send(ws, hello());
+      } else {
+        send(ws, { type: 'auth-error' });
+      }
+      return;
+    }
+
+    // Interface ouverte avant la mise à jour (protocole 20) : acceptée, puis elle se recharge toute seule
     if (msg.type === 'auth') {
       if (auth.isValidToken(msg.token)) {
         ws.authed = true;
@@ -780,6 +863,15 @@ wss.on('connection', (ws, req) => {
       if (!config.remote.control) { send(ws, { type: 'result', id: '', ok: false, error: PILOT_OFF }); return; }
       try { await tabletTool(ws, msg); }
       catch (err) { send(ws, { type: 'result', id: '', ok: false, error: explain(err).message }); }
+      return;
+    }
+
+    // Envoyer un fichier au PC : lien valable une fois, 10 minutes
+    if (msg.type === 'upload-ticket') {
+      for (const [k, t] of uploadTickets) if (t.until < Date.now()) uploadTickets.delete(k);
+      const k = require('crypto').randomBytes(16).toString('hex');
+      uploadTickets.set(k, { until: Date.now() + 10 * 60 * 1000, device: ws.deviceId });
+      send(ws, { type: 'upload-ticket', k });
       return;
     }
 
@@ -969,7 +1061,7 @@ wss.on('connection', (ws, req) => {
         send(ws, { type: 'result', id: button.id, ok: false, error: e.message });
       }
     }
-  });
+  }
 });
 
 // ---------- Minuteurs et chronomètres ----------
@@ -1115,7 +1207,8 @@ async function tabletTool(ws, msg) {
   }
 }
 
-const fileTickets = new Map(); // lien temporaire -> { file, until }
+const fileTickets = new Map(); // lien temporaire -> { file, until, device }
+const uploadTickets = new Map(); // lien d'envoi -> { until, device }
 
 // Fenêtres ouvertes : nom du programme (celui du menu Démarrer si connu) et son logo
 async function sendWindows(ws) {
@@ -1253,6 +1346,7 @@ function hello() {
     type: 'hello',
     version: VERSION,
     protocol: PROTOCOL,
+    wallKey: WALL_KEY,
     levels,
     buttons: publicButtons(),
     toggles: publicToggles(),
@@ -1310,6 +1404,8 @@ function applyAutostart(on) {
 function applyConfig(newConfig) {
   const old = config;
   config = newConfig;
+  // Contrôle à distance désactivé : ceux qui regardaient l'écran ou écoutaient le son sont coupés tout de suite
+  if (!newConfig.remote.view) for (const ws of wss.clients) { screen.stopViewing(ws); require('./audio').listen(ws, false); }
   require('./obs').configure(newConfig.obs);
   if (newConfig.server.host !== HOST || newConfig.server.port !== PORT) {
     console.log('(changement d\'adresse ou de port : appliqué au prochain démarrage du serveur)');
@@ -1378,7 +1474,11 @@ server.listen(PORT, HOST, () => {
   }
   console.log(`  Connecter un appareil : http://localhost:${PORT}/connect`);
   console.log(`  ${config.buttons.length} boutons chargés depuis config.json`);
-  startUsb(PORT, config.usb);
+  // Câble USB : port à part, ouvert seulement sur ce PC (numéro libre choisi par Windows)
+  usbServer.listen(0, '127.0.0.1', () => {
+    console.log(`  Port réservé au câble USB : ${usbServer.address().port}`);
+    startUsb(PORT, usbServer.address().port, config.usb);
+  });
   if (HOST === '0.0.0.0') startDiscovery(PORT, VERSION, PROTOCOL);
   updates.startUpdates();
   console.log('(Ctrl+C pour arrêter)');

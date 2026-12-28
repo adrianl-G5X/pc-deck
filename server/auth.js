@@ -121,4 +121,20 @@ function isValidToken(token) {
   return readJson(DEVICES_FILE, []).some((d) => sameText(d.tokenHash, hash));
 }
 
-module.exports = { newPairingCode, pairingStatus, pair, isValidToken, deviceId, listDevices, removeDevice };
+// Connexion sans envoyer le jeton (voir client/secure.js) : le PC et l'appareil prouvent chacun qu'ils connaissent
+// le secret, en le mélangeant à deux nombres tirés au hasard. Un faux PC n'apprend rien.
+const NONCE = /^[0-9a-f]{32}$/;
+const hmac = (key, text) => crypto.createHmac('sha256', key).update(text).digest('hex');
+function challenge(id, theirs) {
+  if (typeof theirs !== 'string' || !NONCE.test(theirs)) return null;
+  const device = readJson(DEVICES_FILE, []).find((d) => d.tokenHash.slice(0, 12) === id);
+  if (!device) return null;
+  const nonce = crypto.randomBytes(16).toString('hex');
+  return { id, theirs, nonce, proof: hmac(device.tokenHash, `pc|${theirs}|${nonce}`) };
+}
+function checkProof(ch, proof) {
+  const device = ch && readJson(DEVICES_FILE, []).find((d) => d.tokenHash.slice(0, 12) === ch.id); // relu : il a pu être retiré entre-temps
+  return !!device && sameText(proof, hmac(device.tokenHash, `appareil|${ch.theirs}|${ch.nonce}`));
+}
+
+module.exports = { challenge, checkProof, newPairingCode, pairingStatus, pair, isValidToken, deviceId, listDevices, removeDevice };

@@ -166,7 +166,8 @@ function Check-Update {
   } catch {}
 }
 $itemUpdate.add_Click({
-  # Ouvre la page GitHub de la nouvelle version (installeur pas encore signé)
+  # Télécharge l'installeur, vérifie sa signature et le montre dans Téléchargements (pas encore signé pour Windows : à lancer à la main)
+  $tray.ShowBalloonTip(5000, 'PC Deck', "Téléchargement de la mise à jour... L'installeur vérifié s'affichera dans le dossier Téléchargements : lance-le.", 'Info')
   try { Invoke-RestMethod -Method Post ("http://localhost:{0}/api/update/install" -f (Get-Port)) -TimeoutSec 900 | Out-Null }
   catch { [System.Windows.Forms.MessageBox]::Show("La mise à jour n'a pas pu être installée :`n$($_.ErrorDetails.Message)", 'PC Deck') | Out-Null }
 })

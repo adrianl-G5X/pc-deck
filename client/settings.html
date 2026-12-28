@@ -731,6 +731,7 @@
     switch (a.type) {
       case 'open': return /^https?:/i.test(a.target) ? 'Ouvre le site ' + a.target : 'Ouvre ' + a.target;
       case 'app': return a.path ? 'Lance ' + a.path + (a.args?.length ? ' ' + a.args.join(' ') : '') : 'Lance l\'appli du Store ' + a.appId;
+      case 'newtab': return 'Nouvel onglet : ' + (a.folder || a.path || a.process);
       case 'keys': return 'Raccourci ' + a.keys;
       case 'volume': return { up: 'Monte le son', down: 'Baisse le son', mute: 'Coupe / remet le son' }[a.op] + (a.op !== 'mute' ? ' (' + (a.step || 2) + ' %)' : '');
       case 'lock': return 'Verrouille le PC';
@@ -831,7 +832,8 @@
       cb.addEventListener('change', () => check.change(cb.checked));
       el.append(lab);
     }
-    el.insertAdjacentHTML('beforeend', `<div class="ico"${color ? ` style="color:${color}"` : ''}>${icon}</div><div class="txt"><b></b><span></span></div><div class="acts"></div>`);
+    el.insertAdjacentHTML('beforeend', `<div class="ico">${icon}</div><div class="txt"><b></b><span></span></div><div class="acts"></div>`);
+    if (color) el.querySelector('.ico').style.color = color;
     el.querySelector('b').textContent = title;
     el.querySelector('.txt span').textContent = sub;
     for (const [label, fn, cls, disabled] of acts) {
@@ -869,7 +871,10 @@
     el.className = 'tile'; el.draggable = true; el.tabIndex = 0; el.setAttribute('role', 'button');
     el.title = `${b.label} : ${describe(b.action)}${describeDouble(b)}`;
     if (b.color) el.style.setProperty('--btn-color', b.color);
-    el.innerHTML = `<span class="icon">${b.logoImage || (b.logo && logos[b.id]) ? `<img class="logo" alt="" src="${b.logoImage || logos[b.id]}">` : iconHtml(b.icon) || ''}</span><span class="label"></span>`;
+    // Valeurs de la configuration (parfois importée) : jamais collées dans du HTML, sinon une image piégée lancerait du code
+    const logoSrc = b.logoImage || (b.logo && logos[b.id]);
+    el.innerHTML = `<span class="icon">${logoSrc ? '<img class="logo" alt="">' : iconHtml(b.icon) || ''}</span><span class="label"></span>`;
+    if (logoSrc) el.querySelector('img.logo').src = logoSrc;
     el.querySelector('.label').textContent = b.label;
     const logoImg = el.querySelector('img.logo');
     if (logoImg) logoImg.addEventListener('load', () => PcDeckColors.plate(logoImg), { once: true }); // fond contrasté si besoin
@@ -2126,8 +2131,24 @@
   $('addTog').addEventListener('click', () => { cfg.toggles = cfg.toggles || []; editItem('toggle', null); });
 
   // ---------- Export / import ----------
+  // Mots de passe et liens secrets : OBS, agenda, jetons des requêtes web (Home Assistant…), où qu'ils soient dans les actions
+  function withoutSecrets(config) {
+    const copy = JSON.parse(JSON.stringify(config));
+    let found = 0;
+    if (copy.obs?.password) { delete copy.obs.password; found++; }
+    if (copy.display?.calendar) { delete copy.display.calendar; found++; }
+    const clean = (x) => {
+      if (!x || typeof x !== 'object') return;
+      if (x.type === 'http' && x.token) { delete x.token; found++; }
+      Object.values(x).forEach(clean);
+    };
+    clean(copy.buttons); clean(copy.toggles);
+    return { copy, found };
+  }
   $('export').addEventListener('click', () => {
-    const blob = new Blob([JSON.stringify(cfg, null, 2)], { type: 'application/json' });
+    const { copy, found } = withoutSecrets(cfg);
+    const share = !found || confirm('Ce fichier est-il pour quelqu\'un d\'autre ?\n\nOK : tes mots de passe, tes jetons et le lien de ton agenda sont retirés.\nAnnuler : copie complète, à garder pour toi.');
+    const blob = new Blob([JSON.stringify(share ? copy : cfg, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = 'pc-deck-configuration.json'; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
@@ -2140,22 +2161,35 @@
     let imp;
     try { imp = JSON.parse(await file.text()); } catch { alert('Ce fichier n\'est pas une configuration PC Deck valide.'); return; }
     if (!Array.isArray(imp.buttons)) { alert('Ce fichier ne contient pas de boutons PC Deck.'); return; }
+    // Vérifiée par le PC avant d'être affichée, comme à l'enregistrement
+    const check = await fetch('/api/settings/check', { method: 'POST', body: JSON.stringify(imp) }).then((r) => r.json()).catch(() => ({ error: 'le PC ne répond pas' }));
+    if (check.error) { alert(`Import impossible : ${check.error}`); return; }
     // Tout ce que la configuration pourra déclencher sur ce PC, en clair, avant d'accepter
     const lines = [];
     const walk = (a, who) => {
       if (!a) return;
       lines.push(`${who} : ${describe(a)}`);
       if (a.type === 'macro') a.steps.forEach((s) => walk(s, who + ' (étape)'));
+      if (a.type === 'cycle') a.steps.forEach((s) => walk(s.action, `${who} (état « ${s.label} »)`));
       if (a.ifNotRunning) walk(a.ifNotRunning, who + ' (si fermé)');
+      if (a.secondClick) walk(a.secondClick, who + ' (double appui)');
     };
-    imp.buttons.forEach((b) => walk(b.action, b.label));
-    (imp.toggles || []).forEach((t) => walk(t.action, t.label));
+    try {
+      imp.buttons.forEach((b) => { walk(b.action, b.label); walk(b.double, b.label + ' (double appui)'); });
+      (imp.toggles || []).forEach((t) => walk(t.action, t.label));
+      (imp.schedules || []).forEach((s) => lines.push(`Tout seul à ${s.time} : ${imp.buttons.find((b) => b.id === s.button)?.label || s.button}${s.confirm === false ? ' (sans demander)' : ''}`));
+      (imp.limits || []).forEach((l) => lines.push(`Ferme ${l.process} après ${l.minutes} min par jour`));
+    } catch { alert('Ce fichier contient une action illisible : import annulé.'); return; }
     $('impSum').replaceChildren(...lines.map((t) => { const li = document.createElement('li'); li.textContent = t; return li; }));
     $('impDlg').showModal();
     $('impDlg').onclose = () => {
       if ($('impDlg').returnValue !== 'ok') return;
       // Ce qui concerne la sécurité et ce PC reste comme avant
+      const mine = cfg;
       cfg = { ...imp, server: cfg.server, usb: cfg.usb, remoteControl: cfg.remoteControl, autostart: cfg.autostart, uploadDir: cfg.uploadDir };
+      // Secrets retirés du fichier : on garde ceux de ce PC
+      if (mine.obs?.password && !imp.obs?.password) cfg.obs = { ...imp.obs, password: mine.obs.password };
+      if (mine.display?.calendar && !imp.display?.calendar) cfg.display = { ...imp.display, calendar: mine.display.calendar };
       renderAll();
       changed();
       setState('Configuration importée.', 'dirty');
@@ -2179,7 +2213,7 @@
   $('updInstall').addEventListener('click', async () => {
     const r = await fetch('/api/update/install', { method: 'POST' });
     const res = await r.json();
-    if (r.ok && res.page) { $('updText').textContent = "La page de téléchargement s'ouvre : télécharge « PCDeck-Setup », puis lance-le. Tes réglages et tes appareils sont gardés."; return; }
+    if (r.ok && res.show) { $('updText').textContent = `Installeur vérifié : lance « ${res.show} » dans la fenêtre qui s'ouvre (dossier Téléchargements). Tes réglages et tes appareils sont gardés.`; return; }
     $('updText').textContent = r.ok ? 'Installation lancée : accepte la demande de Windows. Cette page se reconnectera après le redémarrage.' : 'Échec : ' + res.error;
     if (r.ok) setTimeout(async () => { try { const s = await (await fetch('/api/update')).json(); if (s.error) $('updText').textContent = 'Échec : ' + s.error; } catch {} }, 6000); // Windows a pu refuser de lancer l'installeur
   });

@@ -50,7 +50,8 @@ async function findAdb(configured) {
   }
 }
 
-function startUsb(port, usbConfig) {
+// port : celui que la tablette appelle ; pcPort : celui du PC réservé au câble (jamais les Paramètres)
+function startUsb(port, pcPort, usbConfig) {
   if (!usbConfig.enabled) {
     console.log('  Mode USB : désactivé dans config.json');
     return;
@@ -97,8 +98,9 @@ function startUsb(port, usbConfig) {
         if (status !== 'device') continue;
 
         const list = await run(adb, ['-s', serial, 'reverse', '--list']);
-        if (!list.includes(`tcp:${port}`)) {
-          await run(adb, ['-s', serial, 'reverse', `tcp:${port}`, `tcp:${port}`]);
+        // Un ancien tunnel vers un autre port du PC est remplacé
+        if (!list.split(/\r?\n/).some((l) => l.trim().endsWith(`tcp:${port} tcp:${pcPort}`))) {
+          await run(adb, ['-s', serial, 'reverse', `tcp:${port}`, `tcp:${pcPort}`]);
           console.log(`Tablette USB (${serial}) : tunnel activé -> http://localhost:${port} sur la tablette`);
         }
         known.set(serial, 'ok');
