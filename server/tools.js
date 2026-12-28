@@ -44,15 +44,14 @@ function getRoots(uploadDir) {
 }
 // Chemin demandé par la tablette -> chemin réel, seulement s'il est DANS un des dossiers personnels
 function safePath(p, uploadDir) {
+  const wanted = path.resolve(String(p || ''));
+  const inside = (base, file) => { const rel = path.relative(base, file); return rel === '' || (!/^\.\.([\\/]|$)/.test(rel) && !path.isAbsolute(rel)); };
+  const bases = getRoots(uploadDir).map((r) => { try { return [r.path, fs.realpathSync(r.path)]; } catch { return null; } }).filter(Boolean);
+  // Vérifié avant d'ouvrir quoi que ce soit : un chemin réseau (\\\\serveur\\…) enverrait l'identité Windows à ce serveur
+  if (!bases.some((b) => b.some((x) => inside(x, wanted)))) return null;
   let real;
-  try { real = fs.realpathSync(String(p || '')); } catch { return null; }
-  const ok = getRoots(uploadDir).some((r) => {
-    let base;
-    try { base = fs.realpathSync(r.path); } catch { return false; }
-    const rel = path.relative(base, real);
-    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-  });
-  return ok ? real : null;
+  try { real = fs.realpathSync(wanted); } catch { return null; }
+  return bases.some(([, base]) => inside(base, real)) ? real : null; // et après : un raccourci peut mener ailleurs
 }
 function listFolder(p, uploadDir) {
   if (!p) return { dir: null, parent: null, items: getRoots(uploadDir).map((r) => ({ name: r.name, path: r.path, dir: true })) };

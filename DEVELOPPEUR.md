@@ -518,8 +518,14 @@ estimés hors CPU/GPU, 50), `PSU_EFFICIENCY` (rendement de l'alimentation, 0.9),
   peut pas piloter le PC.
 - **Appairage obligatoire** : sans le code à 6 chiffres, ni boutons, ni infos.
   5 mauvais codes → blocage de 5 minutes. L'appareil reçoit ensuite un jeton secret.
+- **Le jeton n'est envoyé qu'une fois, à l'appairage.** Ensuite, le PC et l'appareil se prouvent l'un à l'autre
+  qu'ils le connaissent (`client/secure.js`, `server/auth.js`) : un faux PC ne l'apprend pas. Les fichiers passent
+  par des liens temporaires.
+- **Limite connue** : sur le Wi-Fi, les échanges ne sont pas chiffrés (http). Hors de chez toi, Tailscale les chiffre.
+- **Câble USB** : la tablette arrive sur un port à part du PC, qui n'ouvre jamais les Paramètres ni l'appairage.
 - La tablette envoie seulement **le nom d'un bouton** : l'action exécutée vient toujours
-  de `config.json`. **Aucune commande arbitraire** ne peut être envoyée.
+  de `config.json`. Exception : si tu actives le **pilotage**, un appareil connecté a la souris, le clavier et tes
+  dossiers personnels, donc le contrôle du PC.
 - Le dossier `data/` contient le code d'appairage, les appareils reconnus (jetons
   chiffrés) et l'état des cases. **Supprimer `data/`** = oublier toutes les tablettes
   et générer un nouveau code.

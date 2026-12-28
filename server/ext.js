@@ -23,6 +23,7 @@ const pending = new Map(); // id de requête -> fonction de réponse
 
 function attachExtension(ws) {
   sockets.push(ws);
+  ws.on('error', () => ws.terminate());
   if (sockets.length === 1) console.log('Extension navigateur connectée (onglets).');
   const ping = setInterval(() => {
     if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ type: 'ping' }));
@@ -31,6 +32,7 @@ function attachExtension(ws) {
   ws.on('message', (data) => {
     let msg;
     try { msg = JSON.parse(data); } catch { return; }
+    if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'hello') {
       const wanted = folderVersion();
       if (msg.version && msg.version === wanted) {

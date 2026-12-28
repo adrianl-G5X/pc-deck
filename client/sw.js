@@ -3,11 +3,12 @@
 // - PC injoignable : on affiche la copie, et l'appli attend la reconnexion.
 // Les données en direct (WebSocket /ws, /api) ne passent jamais par ici.
 
-const CACHE = 'pcdeck-v88';
+const CACHE = 'pcdeck-v89';
 const SHELL = [
   '/',
   '/index.html',
   '/style.css',
+  '/secure.js',
   '/app.js',
   '/remote.js',
   '/colors.js',

@@ -296,7 +296,7 @@ const Tools = (() => {
     if (NATIVE?.download) { NATIVE.download(fileUrl(f, true), f.name); toast(`${f.name} : téléchargement…`); return; }
     toast(`${f.name} : téléchargement…`);
     try {
-      const r = await fetch(`${location.protocol === 'https:' ? 'https' : 'http'}://${link.host}/api/file?path=${encodeURIComponent(f.path)}&dl=1`, { headers: { 'X-PCDeck-Token': loadToken() || '' } });
+      const r = await fetch(fileUrl(f, true));
       if (!r.ok) throw new Error(r.status === 403 ? 'refusé' : 'introuvable');
       saveBlob(await r.blob(), f.name);
       toast(`${f.name} téléchargé`);
@@ -393,7 +393,7 @@ const Tools = (() => {
     let src = null, kind = null, sig = 'none';
     if (mode === 'pc') {
       if (!link) return; // pas encore connecté : rappelé à la connexion
-      try { pcWall = await (await fetch(`${location.protocol === 'https:' ? 'https' : 'http'}://${link.host}/wallpaper/info`, { cache: 'no-store' })).json(); } catch { return; }
+      try { pcWall = await (await fetch(`${location.protocol === 'https:' ? 'https' : 'http'}://${link.host}/wallpaper/info?k=${wallKey}`, { cache: 'no-store' })).json(); } catch { return; }
       if (pcWall.kind) { kind = pcWall.kind; sig = `pc${pcWall.v}`; }
     } else if (mode === 'own') {
       if (store.get('pcdeck-wallpaper-kind') === 'video') { kind = 'video'; sig = 'ownvideo' + (store.get('pcdeck-wallpaper-id') || ''); }
@@ -408,7 +408,7 @@ const Tools = (() => {
     document.body.classList.toggle('has-wallvideo', !!kind);
     if (!kind) return;
     try {
-      if (mode === 'pc') src = `${location.protocol === 'https:' ? 'https' : 'http'}://${link.host}/wallpaper?v=${pcWall.v}`;
+      if (mode === 'pc') src = `${location.protocol === 'https:' ? 'https' : 'http'}://${link.host}/wallpaper?v=${pcWall.v}&k=${wallKey}`;
       else if (kind === 'video') {
         const blob = await wallVideo();
         if (!blob) { store.set('pcdeck-wallpaper-kind', null); document.body.classList.remove('has-wallvideo'); return; }

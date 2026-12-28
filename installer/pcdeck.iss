@@ -9,6 +9,9 @@ AppVersion={#AppVersion}
 AppPublisher=PC Deck
 DefaultDirName={autopf}\PC Deck
 DisableProgramGroupPage=yes
+; Toujours dans Program Files : une tâche planifiée y lance LibreHardwareMonitor avec les droits administrateur.
+; Dans un dossier modifiable par tous (ex. D:\PC Deck), un autre programme pourrait remplacer ce fichier et obtenir ces droits.
+DisableDirPage=yes
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible

@@ -222,7 +222,7 @@ public class MainActivity extends Activity {
         if (h == null || !h.matches("[0-9A-Za-z.\\-]+(:\\d{1,5})?") || c == null || !c.matches("\\d{6}")) return;
         new AlertDialog.Builder(this)
             .setTitle("Connecter ce PC ?")
-            .setMessage("PC Deck va se connecter au PC " + h + ".")
+            .setMessage("PC Deck va se connecter au PC " + h + ".\n\nContinue seulement si tu viens de scanner le QR code affiché sur ton PC.")
             .setPositiveButton("Connecter", new DialogInterface.OnClickListener() {
                 @Override
                 public void onClick(DialogInterface d, int which) {

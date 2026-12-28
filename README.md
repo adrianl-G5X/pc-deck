@@ -54,7 +54,8 @@ Le guide pas à pas, avec les écrans de Windows, est dans
 - PC Deck n'est **jamais ouvert sur Internet** : seulement ton réseau local et tes appareils Tailscale.
 - Chaque appareil doit être **appairé** avec un code à usage unique.
 - La tablette envoie seulement le nom d'un bouton : **aucune commande libre** ne peut être
-  envoyée au PC. Les actions viennent toujours de ta configuration.
+  envoyée au PC. Les actions viennent toujours de ta configuration. (Si tu actives le pilotage à distance,
+  l'appareil a en plus la souris, le clavier et tes fichiers : ne l'active que pour tes propres appareils.)
 - Les mises à jour sont **signées** : une version qui n'est pas signée par ta clé est refusée.
 
 ## Pour aller plus loin

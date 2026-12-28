@@ -2,9 +2,13 @@ MODIFICATIONS DEPUIS LA DERNIERE VERSION PUBLIEE (0.4.7)
 =========================================================
 Derniere mise a jour : 14/11/2026
 (Ce fichier est mis a jour a chaque modification et a chaque push.)
-Rien depuis la 0.4.7 : les nouveautes de cette version sont dans CHANGELOG.md.
+Securite renforcee (voir CHANGELOG.md, Prochaine version).
 
 A VERIFIER SUR LE MATERIEL
+- Cable USB : la tablette se connecte, et http://localhost:8787/settings y est refuse.
+- Appli Android : connexion, envoi d'une photo, telechargement d'un fichier, fond d'ecran du PC.
+- Changement d'adresse du PC : l'appli Android le retrouve seule.
+- Mise a jour : l'installeur verifie s'affiche dans Telechargements.
 - Lancer PC Deck : aucune fenetre noire, seulement l'icone pres de l'horloge.
 - Boutons > ouvrir un programme : un jeu Steam/Epic se lance depuis la tablette.
 - Tablette Android : Outils, lecteur video integre, son du PC, "Allumer le PC".

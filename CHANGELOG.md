@@ -5,6 +5,11 @@ le script de publication les range sous le bon numéro, et elles s'affichent dan
 notification de mise à jour de tes proches.
 
 ## Prochaine version
+- Sécurité renforcée : connexion des appareils, câble USB, import d'une configuration. Mise à jour conseillée à tout le monde.
+- Mise à jour : PC Deck télécharge l'installeur, vérifie sa signature et le montre dans le dossier Téléchargements. Il reste à le lancer.
+- Exporter la configuration : tes mots de passe et liens secrets peuvent être retirés avant de donner le fichier à un proche.
+- Retirer un appareil ou désactiver le contrôle à distance coupe tout, tout de suite.
+- PC Deck s'installe toujours dans Program Files.
 
 ## 0.4.7 — 2026-11-14
 - Connecter un appareil : nouvel onglet « Android (navigateur) » pour utiliser PC Deck dans Chrome sans installer l’appli.
